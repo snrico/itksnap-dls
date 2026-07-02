@@ -58,7 +58,7 @@ class ModelWrapper:
 
 class nnInteractiveWrapper(ModelWrapper):
     # Huggingface properties
-    HF_REPO_ID = "nnInteractive/nnInteractive"
+    HF_REPO_ID = "MIC-DKFZ/nnInteractive"
     HF_MODEL_NAME = "nnInteractive_v1.0" 
     
     # Model descriptor
@@ -125,13 +125,53 @@ class nnInteractiveWrapper(ModelWrapper):
         self.session.add_point_interaction(tuple(index_itk[::-1]), 
                                            include_interaction=include_interaction)
     
-    def add_scribble_interaction(self, sitk_image, include_interaction):  
-        img = sitk.GetArrayFromImage(sitk_image)      
-        self.session.add_scribble_interaction(img, include_interaction=include_interaction)
-    
-    def add_lasso_interaction(self, sitk_image, include_interaction):  
-        img = sitk.GetArrayFromImage(sitk_image)      
-        self.session.add_lasso_interaction(img, include_interaction=include_interaction)
+    def _bbox_from_mask(self, arr: np.ndarray):
+        """Return (cropped_arr, interaction_bbox) for a non-empty binary mask.
+
+        `interaction_bbox` is a length-3 half-open ``[[lo, hi], [lo, hi], [lo, hi]]``
+        list, in the same axis order as the array we passed to ``session.set_image``.
+        Because both the image and the incoming scribble/lasso mask come from
+        ``sitk.GetArrayFromImage`` on views of the same underlying volume, their
+        axes already agree; no permutation is required here. Returns
+        ``(None, None)`` when the mask is empty so the caller can fall back to the
+        full-volume call and let the backend handle it consistently with pre-v2
+        behavior.
+        """
+        nz = np.argwhere(arr)
+        if nz.size == 0:
+            return None, None
+        mins = nz.min(axis=0)
+        maxs = nz.max(axis=0) + 1  # half-open upper bound
+        cropped = arr[mins[0]:maxs[0], mins[1]:maxs[1], mins[2]:maxs[2]]
+        interaction_bbox = [[int(mins[i]), int(maxs[i])] for i in range(3)]
+        return cropped, interaction_bbox
+
+    def _add_scribble_or_lasso(self, kind: str, sitk_image, include_interaction):
+        """Shared implementation for scribble/lasso with v2 interaction_bbox path.
+
+        Prefers the cropped (interaction_bbox=) call for orders-of-magnitude perf on
+        the typical single-slice case. Falls back to the full-volume call if the
+        installed nnInteractive is older than v2 and rejects `interaction_bbox=`.
+        """
+        img = sitk.GetArrayFromImage(sitk_image)
+        fn = getattr(self.session, f"add_{kind}_interaction")
+
+        cropped, ibbox = self._bbox_from_mask(img)
+        if cropped is not None:
+            try:
+                fn(cropped, include_interaction=include_interaction,
+                   interaction_bbox=ibbox)
+                return
+            except TypeError:
+                # Older backend: no interaction_bbox kwarg -> fall through.
+                pass
+        fn(img, include_interaction=include_interaction)
+
+    def add_scribble_interaction(self, sitk_image, include_interaction):
+        self._add_scribble_or_lasso("scribble", sitk_image, include_interaction)
+
+    def add_lasso_interaction(self, sitk_image, include_interaction):
+        self._add_scribble_or_lasso("lasso", sitk_image, include_interaction)
     
     def reset_interactions(self):
         self.target_tensor = torch.zeros(self.target_tensor.shape, dtype=torch.uint8)

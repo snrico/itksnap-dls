@@ -1,6 +1,6 @@
 [project]
 name = "itksnap-dls"
-version = "0.1.3"
+version = "0.1.4"
 authors = [
   { name="Paul Yushkevich", email="pyushkevich@gmail.com" },
 ]
@@ -11,8 +11,12 @@ dependencies = [
     'huggingface_hub',
     'transformers',
     'ngrok',
-    'torch<=2.8.0',
-    'torchaudio<=2.8.0'
+    # torch/torchaudio are pulled in transitively by nnInteractive
+    # (nnInteractive constrains them to `torch!=2.9.*,>=2.1.2`).
+    # Do NOT re-add a `torch<=2.8.0` upper bound: nnInteractive v2 already
+    # fixed the VRAM/OOM issue that motivated it (v1 workaround from Nov 2025),
+    # and on Python 3.14 there are no cp314 Windows wheels for torch<=2.8,
+    # which makes the resolver back off forever on that interpreter.
 ]
 readme = "README.md"
 requires-python = ">=3.10"
